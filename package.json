@@ -1,17 +1,23 @@
 {
   "name": "liri-evals-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test",
     "smoke": "bun run scripts/smoke-evals-mcp.ts",
     "smoke:http": "bun run scripts/smoke-mcp-http.ts"
   },
-  "overrides": { "@openliri/mcp-http": "file:./vendor/mcp-http.tgz" },
-  "dependencies": { "@openliri/mcp-http": "file:./vendor/mcp-http.tgz" },
+  "overrides": {
+    "@openliri/mcp-http": "file:./vendor/mcp-http.tgz"
+  },
+  "dependencies": {
+    "@openliri/mcp-http": "file:./vendor/mcp-http.tgz"
+  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "bun-types": "1.4.0",

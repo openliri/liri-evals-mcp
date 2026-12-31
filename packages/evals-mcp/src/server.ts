@@ -465,7 +465,7 @@ export function createEvalsMcpServer(options: EvalsMcpServerOptions = {}) {
     process.env['EVALS_MCP_WORKSPACE_ROOT'] ??
     process.cwd();
   const server = new McpServer(
-    { name: 'openliri-evals-mcp', version: '0.1.0' },
+    { name: 'openliri-evals-mcp', version: '0.1.1' },
     {
       capabilities: { tools: {}, resources: {}, prompts: {} },
       instructions:
@@ -516,3 +516,4 @@ if (import.meta.main) {
     process.exit(1);
   });
 }
+

@@ -1,0 +1,37 @@
+name: MCP HTTP Smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  evals-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Start evals HTTP MCP and run smoke
+        shell: bash
+        env:
+          MCP_HTTP_AUTH_TOKEN: ci-smoke-token
+        run: |
+          set -euo pipefail
+          EVALS_MCP_HTTP_PORT=3337 \
+            bun run packages/evals-mcp/src/httpServer.ts > /tmp/evals-http.log 2>&1 &
+          MEDIA_PID=$!
+          trap 'kill "${MEDIA_PID}" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3337/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          bun run scripts/smoke-mcp-http.ts http://127.0.0.1:3337/mcp
+
+

@@ -103,4 +103,44 @@ describe('evals-mcp', () => {
     expect(escaped.isError).toBe(true);
     expect(JSON.parse(text(escaped)).failureKind).toBe('workspace_escape');
   });
+
+  it('blocks eval_run_suite without host allow flag; runs workspace runner when allowed', async () => {
+    const dir = workspace();
+    writeFileSync(
+      join(dir, 'evals', 'demo.json'),
+      JSON.stringify({ name: 'demo', cases: [{ id: 'c1', prompt: 'hi' }] })
+    );
+    writeFileSync(
+      join(dir, 'evals', 'runner.mjs'),
+      "console.log(JSON.stringify({ passed: 1, suite: process.argv[2] }));\n"
+    );
+    const prev = process.env['EVALS_MCP_ALLOW_RUN'];
+    delete process.env['EVALS_MCP_ALLOW_RUN'];
+    try {
+      const blocked = await executeEvalsMcpTool(
+        'eval_run_suite',
+        { path: 'evals/demo.json', runner: 'evals/runner.mjs' },
+        { workspaceRoot: dir }
+      );
+      expect(blocked.isError).toBe(true);
+      expect(JSON.parse(text(blocked)).failureKind).toBe('approval_required');
+
+      process.env['EVALS_MCP_ALLOW_RUN'] = 'true';
+      const ran = await executeEvalsMcpTool(
+        'eval_run_suite',
+        { path: 'evals/demo.json', runner: 'evals/runner.mjs' },
+        { workspaceRoot: dir }
+      );
+      expect(ran.isError).not.toBe(true);
+      const payload = JSON.parse(text(ran)) as {
+        data: { exitCode: number; stdout: string; artifact: string };
+      };
+      expect(payload.data.exitCode).toBe(0);
+      expect(payload.data.stdout).toContain('passed');
+      expect(payload.data.artifact).toContain('evals/runs/');
+    } finally {
+      if (prev === undefined) delete process.env['EVALS_MCP_ALLOW_RUN'];
+      else process.env['EVALS_MCP_ALLOW_RUN'] = prev;
+    }
+  });
 });

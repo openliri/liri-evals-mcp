@@ -8,6 +8,7 @@ Host-neutral Evals MCP Server — suite listing/validation, report summaries and
 - `eval_validate_suite` — validate suite shape (name/cases/unique ids/prompts)
 - `eval_report` — normalize report summary (total/passed/failed/score; strips secrets/base64)
 - `eval_ablation_plan` — deterministic run matrix metadata (no model/shell execution)
+- `eval_run_suite` — controlled run: executes workspace-relative `.ts/.js/.mjs` runner with suite path; disabled unless `EVALS_MCP_ALLOW_RUN=true`; writes artifact under `evals/runs/`
 
 Hosts own baselines, model credentials, approvals and actual execution; files are workspace-scoped.
 

@@ -5,7 +5,8 @@
  * 所有文件读写限制在宿主 workspace 内；报告中的大字段/base64 被剥离。
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -25,6 +26,7 @@ export const EVALS_MCP_TOOL_NAMES = [
   'eval_validate_suite',
   'eval_report',
   'eval_ablation_plan',
+  'eval_run_suite',
 ] as const;
 
 export interface EvalsMcpServerOptions {
@@ -63,6 +65,18 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['path'],
   },
+  eval_run_suite: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Suite JSON path relative to workspace' },
+      runner: {
+        type: 'string',
+        description: 'Workspace-relative .ts/.js/.mjs runner script invoked with suite path',
+      },
+      timeoutMs: { type: 'number', description: 'Timeout ms (default 60000, max 300000)' },
+    },
+    required: ['path', 'runner'],
+  },
 };
 
 export function getEvalsMcpToolDefinitions(): McpToolDefinition[] {
@@ -90,6 +104,12 @@ export function getEvalsMcpToolDefinitions(): McpToolDefinition[] {
       description:
         'Build a deterministic ablation plan for an eval suite inside the host workspace: cases, variant labels and run matrix metadata without executing models or shell commands.',
       schema: SCHEMAS.eval_ablation_plan,
+    },
+    {
+      name: 'eval_run_suite',
+      description:
+        'Controlled run: invoke a workspace-relative runner script with a validated suite path. Disabled unless host sets EVALS_MCP_ALLOW_RUN=true; host owns approval, sandbox, credentials and model calls. Writes run artifact and returns exit code/stdout/stderr.',
+      schema: SCHEMAS.eval_run_suite,
     },
   ];
   return specs.map((spec) => ({
@@ -310,6 +330,98 @@ export async function executeEvalsMcpTool(
   const read = readJsonFile(workspaceRoot, name, rawPath);
   if (!read.ok) return read.result;
   const errors = validateSuite(read.data);
+  if (name === 'eval_run_suite') {
+    if (process.env['EVALS_MCP_ALLOW_RUN'] !== 'true') {
+      return errorResult(
+        name,
+        'eval_run_suite disabled: set EVALS_MCP_ALLOW_RUN=true and approve in host',
+        'approval_required'
+      );
+    }
+    if (errors.length > 0) {
+      return errorResult(name, `Invalid suite: ${errors.join('; ')}`, 'invalid_args');
+    }
+    const rawRunner = typeof args['runner'] === 'string' ? args['runner'] : '';
+    const runnerFile = rawRunner.trim()
+      ? resolveWorkspacePath(workspaceRoot, rawRunner)
+      : null;
+    if (!runnerFile) {
+      return errorResult(name, `Runner path escapes workspace or is missing: ${rawRunner}`, 'workspace_escape');
+    }
+    if (!existsSync(runnerFile)) {
+      return errorResult(name, `Runner not found: ${rawRunner}`, 'not_found');
+    }
+    if (!/\.(ts|js|mjs)$/u.test(runnerFile)) {
+      return errorResult(name, 'Runner must be a .ts/.js/.mjs script inside workspace', 'invalid_args');
+    }
+    const timeoutMs = Math.min(
+      Math.max(typeof args['timeoutMs'] === 'number' ? args['timeoutMs'] : 60_000, 1_000),
+      300_000
+    );
+    const startedAt = Date.now();
+    const result = await new Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolveRun) => {
+      const child = spawn(process.execPath, [runnerFile, read.file], {
+        cwd: workspaceRoot,
+        env: { ...process.env, EVALS_MCP_RUN: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const cap = (text: string, chunk: Buffer) => (text + chunk.toString()).slice(-50_000);
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout = cap(stdout, chunk);
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr = cap(stderr, chunk);
+      });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+      child.on('error', (error) => {
+        clearTimeout(timer);
+        resolveRun({ exitCode: null, stdout, stderr: `${stderr}\n${error.message}`, timedOut });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolveRun({ exitCode: code, stdout, stderr, timedOut });
+      });
+    });
+    const runDir = resolve(workspaceRoot, 'evals', 'runs');
+    mkdirSync(runDir, { recursive: true });
+    const artifact = join(runDir, `run-${Date.now()}.json`);
+    writeFileSync(
+      artifact,
+      `${JSON.stringify(
+        {
+          suite: read.data['name'],
+          runner: rawRunner,
+          startedAt,
+          durationMs: Date.now() - startedAt,
+          ...result,
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    );
+    return okResult({
+      ok: true,
+      tool: name,
+      backend: 'mcp',
+      data: {
+        suite: read.data['name'],
+        runner: rawRunner,
+        artifact: relative(resolve(workspaceRoot), artifact).replace(/\\/gu, '/'),
+        durationMs: Date.now() - startedAt,
+        ...result,
+      },
+    });
+  }
+  if (errors.length > 0) {
+    return errorResult(name, `Invalid suite: ${errors.join('; ')}`, 'invalid_args');
+  }
   if (errors.length > 0) {
     return errorResult(name, `Invalid suite: ${errors.join('; ')}`, 'invalid_args');
   }
@@ -340,7 +452,7 @@ function readEvalsResource(uri: string): string | null {
     {
       tools: [...EVALS_MCP_TOOL_NAMES],
       suiteFormat: '{ name: string, cases: [{ id: string, prompt|input: string, expected?: unknown }] }',
-      security: 'workspace_escape rejected; no credentials/model calls; no inline binary',
+      security: 'workspace_escape rejected; model credentials stay host; eval_run_suite gated by EVALS_MCP_ALLOW_RUN and runs workspace script only; no inline binary',
     },
     null,
     2

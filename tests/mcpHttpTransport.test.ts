@@ -53,6 +53,7 @@ describe('evals-mcp Streamable HTTP', () => {
           'eval_validate_suite',
           'eval_report',
           'eval_ablation_plan',
+          'eval_run_suite',
         ]);
       } finally {
         await client.close();
